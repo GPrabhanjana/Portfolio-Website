@@ -10,12 +10,32 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader';
 /* ============================================================
    TUNABLE CONSTANTS  — tweak these to taste
    ============================================================ */
-const ASSEMBLE_SCROLL_PX = 600;   // scroll distance over which the bunny collapses & the brain grows (~5 wheel notches)
+// The bunny collapses (and the brain grows) over the scroll distance before
+// the About Me box comes into view, so it is whole before any text shows.
+// That distance depends on the screen size, so it is measured from the page
+// (see measureAssembleDistance) instead of being a fixed number of pixels.
+const ASSEMBLE_FINISH = 0.35;     // collapse target is reached at this fraction of the way to the About box,
+                                  // leaving the spring (which trails the scroll slightly) the rest of the
+                                  // way to settle before the box appears
+let assembleScrollPx = 600;       // fallback until measured
 const BUNNY_MAX_EXPLODE  = 55;    // radial blow-out at the very top (large enough to sit off-screen)
 const ROTATION_TURNS     = 3;     // full rotations by page end — SHARED by bunny + brain (kept in sync)
 const FADE_HALF          = 0.5;   // fraction of the assemble window over which they fade from invisible to fully visible
-const BUNNY_STIFFNESS    = 0.012; // spring toward target — lower = slower, gentler, more stable collapse
-const BUNNY_DAMPING      = 0.955; // closer to 1 = momentum carries longer, so it settles over a slightly longer time
+/* Timing. All motion runs on real elapsed time, so it plays at the same speed
+   on 60, 120 and 144 Hz screens and when frames drop. Per-frame numbers below
+   are "per 1/60 s" and are rescaled to the real frame time; long frames are
+   split into <= 1/60 s sub-steps so the springs stay stable. */
+const SIM_SPEED        = 1.15;  // overall speed of the bunny + brain motion (1 = as designed)
+const MAX_FRAME_MS     = 100;   // longest frame simulated in one go (e.g. after a tab switch)
+const TIME_SCALE       = 0.75;  // legacy step size of the per-frame integrators below
+
+// Collapse spring, described by how fast it moves and how much it wobbles.
+const BUNNY_SPRING_SPEED = 19.7;  // natural frequency (rad/s): higher = faster fly-in + quicker wobble
+const BUNNY_WOBBLE       = 0.35;  // damping ratio: ~0.2 = long bouncy wobble, 0.35 = a small wobble (in, out, settle),
+                                  // 1 = no overshoot at all
+const _wF = BUNNY_SPRING_SPEED / 60; // radians per 60 Hz frame
+const BUNNY_STIFFNESS    = (_wF * _wF) / (TIME_SCALE * TIME_SCALE);          // per-frame spring constant
+const BUNNY_DAMPING      = Math.exp(-2 * BUNNY_WOBBLE * _wF / TIME_SCALE);   // per-frame velocity retention
 
 const REPEL_RADIUS       = 14;    // world reach of each piece's force field (slightly larger than the old 12)
 const REPEL_PUSH         = 4.5;   // impulse strength added per frame while in range
@@ -23,16 +43,15 @@ const REPEL_RETURN       = 0.045; // home-spring stiffness (ALWAYS on — this i
 const REPEL_DAMPING      = 0.88;  // velocity damping — closer to 1 = momentum lingers, settles over a longer time
 const BRAIN_MAX_SCALE    = 3.5;   // final brain scale
 
-const TIME_SCALE       = 0.75;
-const BUNNY_DAMPING_T  = Math.pow(BUNNY_DAMPING, TIME_SCALE); // damping per scaled step
-const REPEL_DAMPING_T  = Math.pow(REPEL_DAMPING, TIME_SCALE);
-
-// Inward collapse limit — triangles may never sink past a shell at HALF the
-// bunny's radius. This stops the "collapses too fast and inverts" glitch on a
-// fast scroll. Instead of dead-stopping (which killed the bounce) the piece
-// REBOUNDS off the shell, keeping the animation lively/dynamic.
-const BUNNY_INNER_FRACTION = 0.5; // 0.5 = half the bunny size
-const BUNNY_BOUNCE          = 0.6; // restitution when a piece hits the inner shell (0 = dead stop, 1 = perfect bounce)
+// Soft inner shell — a safety net so pieces can never fly inward through the
+// bunny. Each piece has an invisible floor at 75% of its own resting distance
+// from the centre (a copy of the bunny shrunk to 75%). Approaching it, a piece
+// may only cover a fixed FRACTION of the gap that is left each frame, so it
+// slows smoothly and never touches or crosses the shell (no snap, no bounce);
+// the spring then eases it back out. It catches the inward part of the
+// wobble on fast scrolls. The cursor push is separate and is not limited.
+const BUNNY_INNER_FRACTION = 0.75; // shell size relative to the resting bunny
+const BUNNY_SOFT_CATCH     = 0.2;  // max share of the remaining gap a piece may close per 1/60 s (lower = earlier, gentler braking)
 
 // Brain neurons — fire around the pointer when the brain is exposed: much
 // brighter right at the point of contact, then a quick fall-off with distance.
@@ -57,7 +76,11 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
 const renderer = new THREE.WebGLRenderer({
     canvas: document.querySelector('#bg'),
-    antialias: true,
+    // No MSAA on the canvas: every frame goes through the EffectComposer,
+    // whose render targets have no MSAA, and the canvas only ever receives a
+    // full-screen quad, which has no edges to smooth. Canvas MSAA cost
+    // bandwidth every frame and changed nothing on screen.
+    antialias: false,
     powerPreference: "high-performance"
 });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -69,16 +92,150 @@ scene.background = new THREE.Color(0x000000);
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 
-const bloomPass = new UnrealBloomPass(
+/* Bloom at CSS-pixel resolution.
+   The stock UnrealBloomPass blurs at the DEVICE resolution, so on a 1.5x or
+   2x screen it does 2.25x to 4x the work of a 1x screen, and the glow comes
+   out smaller there because its blur radii count device pixels. The glow is a
+   soft blur, so extra resolution only costs time. This pass computes it at
+   CSS-pixel resolution and divides the blur radii by the same factor, so the
+   glow covers the same area on screen as before, for a fraction of the cost.
+   On a 1x screen it is exactly the stock pass. */
+const BLOOM_KERNELS = [3, 5, 7, 9, 11]; // stock blur radii per mip, in bloom texels
+
+class ScreenResBloomPass extends UnrealBloomPass {
+    constructor(resolution, strength, radius, threshold, downscale) {
+        super(resolution, strength, radius, threshold);
+        this.downscale = 1;
+
+        // Bright-pass downsample: the stock pass reads the frame with ONE
+        // bilinear tap per glow pixel, which at exactly half resolution is a
+        // clean 2x2 average. At the lower resolution used here one tap would
+        // skip pixels, so thin highlights would sparkle and shimmer in motion.
+        // Four taps spread over the pixel's footprint restore a clean average.
+        this.highPassUniforms.uHalfTexel = { value: new THREE.Vector2() };
+        this.materialHighPassFilter.fragmentShader = `
+            uniform sampler2D tDiffuse;
+            uniform vec3 defaultColor;
+            uniform float defaultOpacity;
+            uniform float luminosityThreshold;
+            uniform float smoothWidth;
+            uniform vec2 uHalfTexel;
+            varying vec2 vUv;
+            void main() {
+                vec2 o = uHalfTexel;
+                vec4 texel = 0.25 * (texture2D(tDiffuse, vUv + vec2(-o.x, -o.y)) +
+                                     texture2D(tDiffuse, vUv + vec2( o.x, -o.y)) +
+                                     texture2D(tDiffuse, vUv + vec2(-o.x,  o.y)) +
+                                     texture2D(tDiffuse, vUv + vec2( o.x,  o.y)));
+                float v = luminance(texel.xyz);
+                vec4 outputColor = vec4(defaultColor.rgb, defaultOpacity);
+                float alpha = smoothstep(luminosityThreshold, luminosityThreshold + smoothWidth, v);
+                gl_FragColor = mix(outputColor, texel, alpha);
+            }`;
+        this.materialHighPassFilter.needsUpdate = true;
+
+        this.setDownscale(downscale);
+    }
+
+    // downscale = device pixels per bloom pixel (the renderer's pixel ratio)
+    setDownscale(downscale) {
+        downscale = Math.max(1, downscale);
+        if (downscale === this.downscale) return;
+        this.downscale = downscale;
+        for (let i = 0; i < this.nMips; i++) {
+            const old = this.separableBlurMaterials[i];
+            const sigma = BLOOM_KERNELS[i] / downscale; // same on-screen spread
+            const taps = Math.ceil(sigma);              // stock pass: taps = sigma, cut at 1 sigma
+            const mat = this.getSeperableBlurMaterial(taps);
+            const coeffs = mat.uniforms.gaussianCoefficients.value;
+            for (let k = 0; k < taps; k++) {
+                coeffs[k] = k < sigma ? 0.39894 * Math.exp(-0.5 * k * k / (sigma * sigma)) / sigma : 0;
+            }
+            mat.uniforms.invSize.value.copy(old.uniforms.invSize.value);
+            this.separableBlurMaterials[i] = mat;
+            old.dispose();
+        }
+    }
+
+    setSize(width, height) { // width/height in device pixels
+        super.setSize(Math.round(width / this.downscale), Math.round(height / this.downscale));
+        // each bright-pass pixel covers 2*downscale device pixels; tap at +/- a quarter of that
+        this.highPassUniforms.uHalfTexel.value.set(0.5 * this.downscale / width, 0.5 * this.downscale / height);
+    }
+
+    // The texture holding the finished glow (valid after render)
+    get bloomTexture() { return this.renderTargetsHorizontal[0].texture; }
+
+    // Same as UnrealBloomPass.render, minus its last step: the full-resolution
+    // additive blend of the glow over the frame. The final pass below adds the
+    // glow itself, which saves one full-screen read + write every frame.
+    render(renderer, writeBuffer, readBuffer, deltaTime, maskActive) {
+        renderer.getClearColor(this._oldClearColor);
+        this.oldClearAlpha = renderer.getClearAlpha();
+        const oldAutoClear = renderer.autoClear;
+        renderer.autoClear = false;
+        renderer.setClearColor(this.clearColor, 0);
+        if (maskActive) renderer.state.buffers.stencil.setTest(false);
+
+        // 1. Extract bright areas
+        this.highPassUniforms['tDiffuse'].value = readBuffer.texture;
+        this.highPassUniforms['luminosityThreshold'].value = this.threshold;
+        this.fsQuad.material = this.materialHighPassFilter;
+        renderer.setRenderTarget(this.renderTargetBright);
+        renderer.clear();
+        this.fsQuad.render(renderer);
+
+        // 2. Blur all the mips progressively
+        let inputRenderTarget = this.renderTargetBright;
+        for (let i = 0; i < this.nMips; i++) {
+            const mat = this.separableBlurMaterials[i];
+            this.fsQuad.material = mat;
+            mat.uniforms['colorTexture'].value = inputRenderTarget.texture;
+            mat.uniforms['direction'].value = UnrealBloomPass.BlurDirectionX;
+            renderer.setRenderTarget(this.renderTargetsHorizontal[i]);
+            renderer.clear();
+            this.fsQuad.render(renderer);
+
+            mat.uniforms['colorTexture'].value = this.renderTargetsHorizontal[i].texture;
+            mat.uniforms['direction'].value = UnrealBloomPass.BlurDirectionY;
+            renderer.setRenderTarget(this.renderTargetsVertical[i]);
+            renderer.clear();
+            this.fsQuad.render(renderer);
+            inputRenderTarget = this.renderTargetsVertical[i];
+        }
+
+        // 3. Composite all the mips into renderTargetsHorizontal[0] (= bloomTexture)
+        this.fsQuad.material = this.compositeMaterial;
+        this.compositeMaterial.uniforms['bloomStrength'].value = this.strength;
+        this.compositeMaterial.uniforms['bloomRadius'].value = this.radius;
+        this.compositeMaterial.uniforms['bloomTintColors'].value = this.bloomTintColors;
+        renderer.setRenderTarget(this.renderTargetsHorizontal[0]);
+        renderer.clear();
+        this.fsQuad.render(renderer);
+
+        if (maskActive) renderer.state.buffers.stencil.setTest(true);
+        renderer.setClearColor(this._oldClearColor, this.oldClearAlpha);
+        renderer.autoClear = oldAutoClear;
+    }
+}
+
+const bloomPass = new ScreenResBloomPass(
     new THREE.Vector2(window.innerWidth, window.innerHeight),
-    0.23, 0.2, 0.25
+    0.23, 0.2, 0.25,
+    renderer.getPixelRatio()
 );
 composer.addPass(bloomPass);
 
-const chromaticAberrationShader = {
+/* Final pass: bloom blend + chromatic aberration in ONE full-screen pass.
+   The stock bloom adds the glow with additive blending weighted by its alpha
+   (dst + glow.rgb * glow.a), then the chromatic aberration samples the result
+   at three offsets. Both steps are linear, so sampling the scene and the glow at
+   each offset and adding them gives the same image with one less pass. */
+const finalPassShader = {
     uniforms: {
         tDiffuse: { value: null },
-        uOffset: { value: new THREE.Vector2(0.0015, 0.0015) }
+        tBloom:   { value: null },
+        uOffset:  { value: new THREE.Vector2(0.0015, 0.0015) }
     },
     vertexShader: `
         varying vec2 vUv;
@@ -89,17 +246,24 @@ const chromaticAberrationShader = {
     `,
     fragmentShader: `
         uniform sampler2D tDiffuse;
+        uniform sampler2D tBloom;
         uniform vec2 uOffset;
         varying vec2 vUv;
+        vec3 withGlow(vec2 uv) {
+            vec4 glow = texture2D(tBloom, uv);
+            return texture2D(tDiffuse, uv).rgb + glow.rgb * glow.a;
+        }
         void main() {
-            vec4 cr = texture2D(tDiffuse, vUv + uOffset);
-            vec4 cg = texture2D(tDiffuse, vUv);
-            vec4 cb = texture2D(tDiffuse, vUv - uOffset);
-            gl_FragColor = vec4(cr.r, cg.g, cb.b, cg.a);
+            float r = withGlow(vUv + uOffset).r;
+            float g = withGlow(vUv).g;
+            float b = withGlow(vUv - uOffset).b;
+            gl_FragColor = vec4(r, g, b, 1.0);
         }
     `
 };
-composer.addPass(new ShaderPass(chromaticAberrationShader));
+const finalPass = new ShaderPass(finalPassShader);
+finalPass.uniforms.tBloom.value = bloomPass.bloomTexture;
+composer.addPass(finalPass);
 
 // Brain point-cloud shader — neurons fire around the pointer. A neuron only
 // lights up when its own random blink window is open AND it sits near the
@@ -189,8 +353,19 @@ let scrollY = 0;
 // Single-mesh bunny + its per-triangle buffers
 let bunny = null;
 let bunnyData = null;     // { numTri, basePos, livePos, centroids, dirs, offsets, lowerBounds }
-let lastScrollExplode = -1;
-let bunnySettled = false;
+let bunnySettled = false; // true once every piece is at rest for the current scroll + cursor
+let bunnyQuietMs = 0;     // how long no piece has been moving (see SETTLE_MS)
+let bunnyLastScroll = -1, bunnyLastHeight = -1, bunnyLastPointer = -1, bunnyLastActive = false;
+const SETTLE_MS = 130;    // stillness must last this long, so a piece briefly at rest at
+                          // the turning point of a wobble is never frozen mid-motion
+let lastFrameTime = -1;   // rAF timestamp of the previous frame
+
+// Idle-frame skipping: the scene is only re-rendered when something on screen
+// can have changed. A still page (nothing animating) costs no GPU time.
+let needsRender = true;
+function requestRender() { needsRender = true; }
+let lastRenderScroll = -1, lastRenderHeight = -1;
+const lastRenderMouse = new THREE.Vector2(NaN, NaN);
 
 // Intro text (name + two small lines), grouped for responsive scaling + fade
 let introGroup = null;
@@ -206,8 +381,25 @@ const tmpNDC = new THREE.Vector3();
 const invBunnyMat = new THREE.Matrix4(); // bunny world->local, for cursor-repel
 const cursorLocal = new THREE.Vector3();
 let pointerActive = false;
+let pointerVersion = 0;   // bumped on every pointer move, so the bunny knows the cursor moved
 
 window.addEventListener('scroll', () => { scrollY = window.scrollY; }, { passive: true });
+
+// Scroll position at which the About Me box's top edge reaches the bottom of
+// the screen. Uses layout offsets, not getBoundingClientRect, so the box's
+// scroll-reveal slide-in transform doesn't skew the measurement.
+function measureAssembleDistance() {
+    const box = document.querySelector('#about-section .centered-box') || document.getElementById('about-section');
+    if (!box) return;
+    let top = 0;
+    for (let el = box; el; el = el.offsetParent) top += el.offsetTop;
+    const boxEntersView = top - window.innerHeight;
+    assembleScrollPx = Math.max(150, boxEntersView * ASSEMBLE_FINISH);
+    bunnySettled = false; // the collapse target may have moved without a scroll
+    requestRender();
+}
+measureAssembleDistance();
+window.addEventListener('load', measureAssembleDistance); // after images/fonts settle the layout
 
 /* ============================================================
    BUNNY — one mesh, one geometry, one material.
@@ -248,26 +440,22 @@ objLoader.load('./bunn(1).obj', (object) => {
     // radial explosion direction per triangle (from bunny center outward),
     // plus each triangle's resting distance from the centre (rBase).
     const rBase = new Float32Array(numTri);
-    let maxRadius = 0;
     for (let t = 0; t < numTri; t++) {
         const i3 = t * 3;
         let dx = centroids[i3] - bx, dy = centroids[i3 + 1] - by, dz = centroids[i3 + 2] - bz;
         let len = Math.hypot(dx, dy, dz);
         rBase[t] = len;
-        if (len > maxRadius) maxRadius = len;
         if (len < 1e-4) { dx = 0; dy = 1; dz = 0; len = 1; } // center triangles get a default up-direction
         dirs[i3] = dx / len; dirs[i3 + 1] = dy / len; dirs[i3 + 2] = dz / len;
     }
 
-    // Inward limit: a piece's distance from the centre may never drop below a
-    // shell at HALF the bunny's radius. Since a piece's radius after offset is
-    // (rBase + off), that means off >= minRadius - rBase. We cap with min(0, …)
-    // so the limit only catches inward overshoot and never disturbs the solid
-    // resting shape (where every off settles at 0).
-    const minRadius = maxRadius * BUNNY_INNER_FRACTION;
+    // Soft inner shell: a piece's distance from the centre (rBase + off) may
+    // approach, but never go below, BUNNY_INNER_FRACTION of its resting
+    // distance, so off >= -(1 - fraction) * rBase. That is always <= 0, so the
+    // solid resting shape (every off = 0) sits outside the shell.
     const lowerBounds = new Float32Array(numTri);
     for (let t = 0; t < numTri; t++) {
-        lowerBounds[t] = Math.min(0, minRadius - rBase[t]);
+        lowerBounds[t] = -(1 - BUNNY_INNER_FRACTION) * rBase[t];
     }
 
     // Per-triangle cursor-repel displacement (local space) + its spring velocity.
@@ -295,9 +483,11 @@ objLoader.load('./bunn(1).obj', (object) => {
     const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.7, transparent: true, opacity: 0 });
     bunny = new THREE.Mesh(geometry, material);
     bunny.position.set(0, -6, 0);
+    bunny.visible = false;  // shown once it starts fading in (see animate)
     scene.add(bunny);
 
     bunnyData = { numTri, basePos, livePos, centroids, dirs, offsets, vels, lowerBounds, repel, repelVel };
+    requestRender();
 });
 
 /* ============================================================
@@ -345,8 +535,10 @@ objLoader.load('./brain.obj', (object) => {
         brainPoints.renderOrder = 1;
         scene.add(brainPoints);
 
+        brainMeshBase.visible = brainPoints.visible = false; // scale 0 until scrolled
         brainMesh = { base: brainMeshBase, points: brainPoints };
     });
+    requestRender();
 });
 
 /* ============================================================
@@ -412,6 +604,7 @@ fontLoader.load('https://threejs.org/examples/fonts/helvetiker_bold.typeface.jso
     thankMaxWidth = Math.max(widthOf(gThanks), 1);
 
     applyResponsiveText();
+    requestRender();
 });
 
 /* ============================================================
@@ -468,6 +661,7 @@ function setPointer(clientX, clientY) {
     const dir = tmpNDC.sub(camera.position).normalize();
     const dist = -camera.position.z / dir.z;
     pointerWorld.copy(camera.position).add(dir.multiplyScalar(dist));
+    pointerVersion++;
 }
 
 // Mouse
@@ -485,30 +679,45 @@ window.addEventListener('resize', () => {
     renderer.setSize(window.innerWidth, window.innerHeight);
     composer.setSize(window.innerWidth, window.innerHeight);
     applyResponsiveText();
+    measureAssembleDistance();
+    requestRender();
 });
 
 /* ============================================================
    ANIMATION
    ============================================================ */
-function animate() {
+function animate(now) {
     requestAnimationFrame(animate);
+
+    // ---- Frame timing: everything below advances by real elapsed time ----
+    const frameMs = (lastFrameTime < 0 || now === undefined) ? 1000 / 60
+                  : Math.min(Math.max(now - lastFrameTime, 0), MAX_FRAME_MS);
+    if (now !== undefined) lastFrameTime = now;
+    const realFrames = frameMs * 60 / 1000;   // elapsed time in 60 Hz frames (1 at 60 Hz, 0.5 at 120 Hz)
+    const simFrames  = realFrames * SIM_SPEED; // same, sped up for the bunny + brain motion
+    // ease that covers `rate` of the remaining gap per 60 Hz frame, for any frame time
+    const ease = (rate, frames) => 1 - Math.pow(1 - rate, frames);
 
     const scrollableHeight = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
     const scrollFraction = scrollY / scrollableHeight;          // 0 top → 1 bottom
-    const assemble = Math.min(scrollY / ASSEMBLE_SCROLL_PX, 1); // 0 top → 1 once collapsed
+    const assemble = Math.min(scrollY / assembleScrollPx, 1); // 0 top → 1 once collapsed
 
     // Fade-in: invisible at the top, fully visible by the halfway point of the assemble window
     const appear = Math.min(assemble / FADE_HALF, 1);
 
     // Shared rotation: stays 0 until fully solidified (assemble === 1), then turns
     // ROTATION_TURNS times by the bottom of the page. Bunny + brain use this same value.
-    const rotateProgress = (scrollableHeight > ASSEMBLE_SCROLL_PX)
-        ? Math.min(Math.max((scrollY - ASSEMBLE_SCROLL_PX) / (scrollableHeight - ASSEMBLE_SCROLL_PX), 0), 1)
+    const rotateProgress = (scrollableHeight > assembleScrollPx)
+        ? Math.min(Math.max((scrollY - assembleScrollPx) / (scrollableHeight - assembleScrollPx), 0), 1)
         : 0;
     const rotation = rotateProgress * Math.PI * 2 * ROTATION_TURNS;
 
     // When the pointer is gone, ease the mouse-driven tilt back to neutral
-    if (!pointerActive) { mouse.x += (0 - mouse.x) * 0.1; mouse.y += (0 - mouse.y) * 0.1; }
+    if (!pointerActive) {
+        const k = ease(0.1, realFrames);
+        mouse.x += (0 - mouse.x) * k; mouse.y += (0 - mouse.y) * k;
+        if (Math.abs(mouse.x) < 1e-4 && Math.abs(mouse.y) < 1e-4) mouse.set(0, 0); // arrive, so the page can go idle
+    }
 
     // ---- Intro text: lifts and fades out on scroll, so the name is gone
     //      before any section/info text scrolls into view (portrait included) ----
@@ -539,13 +748,24 @@ function animate() {
         thankYouMesh.visible = thankFade > 0.001;
     }
 
+    // Anything driven by scroll or the cursor/tilt changed since the last render?
+    // (Page height counts too: rotation + the thank-you text depend on it.)
+    if (scrollY !== lastRenderScroll || scrollableHeight !== lastRenderHeight ||
+        !mouse.equals(lastRenderMouse)) needsRender = true;
+
     // ---- Brain: grows + fades over the assemble window, rotates in sync with the bunny ----
     if (brainMesh) {
         targetBrainScale = assemble * BRAIN_MAX_SCALE;
-        currentBrainScale += (targetBrainScale - currentBrainScale) * brainScaleLerpFactor;
+        const prevBrainScale = currentBrainScale;
+        currentBrainScale += (targetBrainScale - currentBrainScale) * ease(brainScaleLerpFactor, simFrames);
+        if (Math.abs(currentBrainScale - targetBrainScale) < 1e-4) currentBrainScale = targetBrainScale;
+        if (currentBrainScale !== prevBrainScale && appear > 0) needsRender = true; // fully transparent at appear 0
         const s = currentBrainScale * 1.1;
         brainMesh.base.scale.setScalar(s * 0.99);
         brainMesh.points.scale.setScalar(s);
+        // At scale 0 (top of the page) it can't be seen: don't draw it
+        const brainShown = s > 1e-4 && appear > 0;
+        brainMesh.base.visible = brainMesh.points.visible = brainShown;
 
         brainMesh.base.rotation.y = rotation;       // synced with bunny
         brainMesh.points.rotation.y = rotation;
@@ -553,24 +773,38 @@ function animate() {
         brainMesh.base.material.opacity = 0.9 * appear;            // fade base in (0.9 is its design opacity)
         const bu = brainMesh.points.material.uniforms;
         bu.uOpacity.value = appear;                 // fade point cloud in
-        bu.uTime.value += 0.1;
+        bu.uTime.value += 0.1 * realFrames;         // neuron blink clock (same rate as before at 60 Hz)
         // Hover firing tracks the cursor in SCREEN space. Eased presence so it fades in/out.
         const brainTargetActive = pointerActive ? 1 : 0;
-        bu.uPointerActive.value += (brainTargetActive - bu.uPointerActive.value) * 0.15;
+        bu.uPointerActive.value += (brainTargetActive - bu.uPointerActive.value) * ease(0.15, realFrames);
+        if (Math.abs(brainTargetActive - bu.uPointerActive.value) < 1e-3) bu.uPointerActive.value = brainTargetActive;
         bu.uCursor.value.set(mouse.x, mouse.y);
         bu.uAspect.value = window.innerWidth / window.innerHeight;
+        // Neurons blink over time while the pointer is over a visible brain,
+        // so those frames always render (uTime advances every frame regardless,
+        // so skipped frames never change the blink timing).
+        if (brainShown && bu.uPointerActive.value > 0) needsRender = true;
     }
 
     // ---- Bunny: scroll collapses it; the cursor shoves nearby pieces AWAY ----
     if (bunnyData) {
         bunny.rotation.y = rotation;            // 0 until solid, then 3 turns — in sync with the brain
         bunny.material.opacity = appear;        // invisible at top, fully visible by half the assemble window
+        bunny.visible = appear > 0;             // opacity 0 at the very top: skip drawing it
 
         const scrollExplode = (1 - assemble) * BUNNY_MAX_EXPLODE; // rest target — the snap-back state
-        const scrollChanged = Math.abs(scrollExplode - lastScrollExplode) > 1e-4;
 
-        // Skip the whole loop when nothing can change (idle + settled)
-        if (pointerActive || scrollChanged || !bunnySettled) {
+        // Inputs that can move pieces: scroll (collapse target + rotation) and the cursor
+        const inputChanged = scrollY !== bunnyLastScroll || scrollableHeight !== bunnyLastHeight ||
+                             pointerVersion !== bunnyLastPointer || pointerActive !== bunnyLastActive;
+        bunnyLastScroll = scrollY; bunnyLastHeight = scrollableHeight;
+        bunnyLastPointer = pointerVersion; bunnyLastActive = pointerActive;
+        if (inputChanged) { bunnySettled = false; bunnyQuietMs = 0; }
+
+        // Skip the whole loop when nothing can change: every piece is at rest
+        // and neither the scroll nor the cursor has moved (a still cursor too)
+        if (!bunnySettled) {
+            if (bunny.visible) needsRender = true; // pieces moving while invisible need no frame
             bunny.updateMatrixWorld();
             // Cursor into the bunny's LOCAL frame, so the repel is computed
             // entirely in local space (cheap, and rotation-correct).
@@ -579,54 +813,76 @@ function animate() {
 
             const { numTri, basePos, livePos, centroids, dirs, offsets, vels, lowerBounds, repel, repelVel } = bunnyData;
 
-            bunnySettled = true;
+            // Sub-steps of at most one 60 Hz frame each; every per-frame
+            // constant is rescaled to the sub-step's length, so the motion is
+            // the same whatever the refresh rate (velocities are per 60 Hz frame).
+            const subSteps = Math.max(1, Math.ceil(simFrames - 1e-9));
+            const f  = simFrames / subSteps;            // 60 Hz frames per sub-step (<= 1)
+            const TS = TIME_SCALE * f;                  // integrator step for this sub-step
+            const bunnyDamp = Math.pow(BUNNY_DAMPING, TS);
+            const repelDamp = Math.pow(REPEL_DAMPING, TS);
+            const catchShare = ease(BUNNY_SOFT_CATCH, f);
+
+            let moving = false;
             for (let t = 0; t < numTri; t++) {
                 const i3 = t * 3;
-
-                // --- Collapse spring (radial): assemble on scroll, rebound off
-                //     the inner shell so a fast scroll can't invert the mesh ---
                 let off = offsets[t];
                 let vel = vels[t];
-                vel += (scrollExplode - off) * BUNNY_STIFFNESS * TIME_SCALE;
-                vel *= BUNNY_DAMPING_T;
-                off += vel * TIME_SCALE;
-                const lb = lowerBounds[t];
-                if (off < lb) { off = lb; if (vel < 0) vel = -vel * BUNNY_BOUNCE; }
-                offsets[t] = off;
-                vels[t] = vel;
-                if (Math.abs(scrollExplode - off) > 0.01 || Math.abs(vel) > 0.01) bunnySettled = false;
-
-                // --- Cursor force field (impulse based, like the old code):
-                //     each piece is KICKED away from the cursor and carries
-                //     momentum. The home spring is applied every frame (not just
-                //     outside the radius), so a still cursor reaches equilibrium
-                //     and settles instead of bopping forever. Distance uses the
-                //     piece's CURRENT position, so the motion stays lively ---
                 let rx = repel[i3],    ry = repel[i3 + 1],    rz = repel[i3 + 2];
                 let vx = repelVel[i3], vy = repelVel[i3 + 1], vz = repelVel[i3 + 2];
 
-                if (pointerActive) {
-                    const cxL = centroids[i3]     + dirs[i3]     * off + rx;
-                    const cyL = centroids[i3 + 1] + dirs[i3 + 1] * off + ry;
-                    const czL = centroids[i3 + 2] + dirs[i3 + 2] * off + rz;
-                    const ax = cxL - cursorLocal.x, ay = cyL - cursorLocal.y, az = czL - cursorLocal.z;
-                    const dist = Math.sqrt(ax*ax + ay*ay + az*az);
-                    if (dist < REPEL_RADIUS && dist > 1e-4) {
-                        const infl = 1 - dist / REPEL_RADIUS;
-                        const impulse = REPEL_PUSH * infl * infl / dist; // quadratic falloff, like the old code
-                        vx += ax * impulse * TIME_SCALE; vy += ay * impulse * TIME_SCALE; vz += az * impulse * TIME_SCALE;
+                for (let s = 0; s < subSteps; s++) {
+                    // --- Collapse spring (radial): assemble on scroll. Inward
+                    //     moves are capped to a share of the gap left above the
+                    //     soft inner shell, so a fast scroll glides to a stop ---
+                    vel += (scrollExplode - off) * BUNNY_STIFFNESS * TS;
+                    vel *= bunnyDamp;
+                    let step = vel * TS;
+                    if (step < 0) {
+                        const maxIn = (off - lowerBounds[t]) * catchShare;
+                        // brake: the piece keeps only the speed it actually used,
+                        // so no stored momentum surges it back out afterwards
+                        if (-step > maxIn) { step = -maxIn; vel = TS > 0 ? step / TS : 0; }
                     }
+                    off += step;
+
+                    // --- Cursor force field (impulse based, like the old code):
+                    //     each piece is KICKED away from the cursor and carries
+                    //     momentum. The home spring is applied every step (not just
+                    //     outside the radius), so a still cursor reaches equilibrium
+                    //     and settles instead of bopping forever. Distance uses the
+                    //     piece's CURRENT position, so the motion stays lively ---
+                    if (pointerActive) {
+                        const cxL = centroids[i3]     + dirs[i3]     * off + rx;
+                        const cyL = centroids[i3 + 1] + dirs[i3 + 1] * off + ry;
+                        const czL = centroids[i3 + 2] + dirs[i3 + 2] * off + rz;
+                        const ax = cxL - cursorLocal.x, ay = cyL - cursorLocal.y, az = czL - cursorLocal.z;
+                        const d2 = ax*ax + ay*ay + az*az;
+                        if (d2 < REPEL_RADIUS * REPEL_RADIUS && d2 > 1e-8) {
+                            const dist = Math.sqrt(d2);
+                            const infl = 1 - dist / REPEL_RADIUS;
+                            const impulse = REPEL_PUSH * infl * infl / dist * TS; // quadratic falloff, like the old code
+                            vx += ax * impulse; vy += ay * impulse; vz += az * impulse;
+                        }
+                    }
+
+                    // home spring (ALWAYS) + damping + integrate
+                    vx += -rx * REPEL_RETURN * TS; vy += -ry * REPEL_RETURN * TS; vz += -rz * REPEL_RETURN * TS;
+                    vx *= repelDamp; vy *= repelDamp; vz *= repelDamp;
+                    rx += vx * TS; ry += vy * TS; rz += vz * TS;
                 }
 
-                // home spring (ALWAYS) + damping + integrate
-                vx += -rx * REPEL_RETURN * TIME_SCALE; vy += -ry * REPEL_RETURN * TIME_SCALE; vz += -rz * REPEL_RETURN * TIME_SCALE;
-                vx *= REPEL_DAMPING_T; vy *= REPEL_DAMPING_T; vz *= REPEL_DAMPING_T;
-                rx += vx * TIME_SCALE; ry += vy * TIME_SCALE; rz += vz * TIME_SCALE;
+                offsets[t] = off;
+                vels[t] = vel;
+                if (Math.abs(scrollExplode - off) > 0.01 || Math.abs(vel) > 0.01) moving = true;
 
                 repel[i3] = rx; repel[i3 + 1] = ry; repel[i3 + 2] = rz;
                 repelVel[i3] = vx; repelVel[i3 + 1] = vy; repelVel[i3 + 2] = vz;
-                if (Math.abs(vx) > 0.01 || Math.abs(vy) > 0.01 || Math.abs(vz) > 0.01 ||
-                    Math.abs(rx) > 0.01 || Math.abs(ry) > 0.01 || Math.abs(rz) > 0.01) bunnySettled = false;
+                // At rest = not moving. With the cursor away, it must also be
+                // home; under a still cursor, a piece held out at its pushed
+                // equilibrium also counts as at rest.
+                if (Math.abs(vx) > 0.01 || Math.abs(vy) > 0.01 || Math.abs(vz) > 0.01) moving = true;
+                else if (!pointerActive && (Math.abs(rx) > 0.01 || Math.abs(ry) > 0.01 || Math.abs(rz) > 0.01)) moving = true;
 
                 // --- Total local displacement = radial collapse + cursor repel ---
                 const ox = dirs[i3]     * off + rx;
@@ -640,11 +896,20 @@ function animate() {
                 }
             }
             bunny.geometry.attributes.position.needsUpdate = true;
+
+            bunnyQuietMs = moving ? 0 : bunnyQuietMs + frameMs;
+            if (bunnyQuietMs >= SETTLE_MS) bunnySettled = true;
         }
-        lastScrollExplode = scrollExplode;
     }
 
-    composer.render();
+    if (needsRender) {
+        composer.render();
+        needsRender = false;
+        lastRenderScroll = scrollY;
+        lastRenderHeight = scrollableHeight;
+        lastRenderMouse.copy(mouse);
+    }
 }
 
 animate();
+
