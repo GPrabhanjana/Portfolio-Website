@@ -139,7 +139,10 @@
 
     .letter-span {
       display: inline-block;
-      transition: transform 0.2s ease;
+      /* No transform transition: animating the 3% scale made the browser
+         promote each lit letter to its own GPU layer and drop it again on
+         every mouse move, which halved the 3D frame rate while the cursor
+         was over a card. The scale still applies, just instantly. */
       font-size: inherit;
     }
 
@@ -1602,8 +1605,13 @@
       const observer = new IntersectionObserver((entries) => {
         entries.forEach(entry => {
           if (entry.isIntersecting) {
-            entry.target.classList.add('visible');
-            observer.unobserve(entry.target);
+            const el = entry.target;
+            el.classList.add('visible');
+            observer.unobserve(el);
+            // Reveals are one-shot: once the slide-in finishes, drop the
+            // will-change hint so the card stops holding its own GPU layer
+            // (it only helps while animating; it costs compositing after).
+            el.addEventListener('transitionend', () => { el.style.willChange = 'auto'; }, { once: true });
           }
         });
       }, { threshold: 0.15, rootMargin: '0px 0px -5% 0px' });
@@ -1661,33 +1669,45 @@
       let rafId = null;
       let lastMouseX = 0;
       let lastMouseY = 0;
+      const RADIUS = 60;  // letters whose centre is within this many px of the cursor light up
+
+      /* Performance: the letter centres are measured ONCE (in page coordinates,
+         so scrolling doesn't change them) and kept sorted top-to-bottom. Each
+         mouse move then only looks at the few letters within RADIUS of the
+         cursor (binary search on y) and only touches the classes that actually
+         change. The old version called getBoundingClientRect on all ~1,500
+         letters right after changing classes, forcing a full style + layout
+         pass every frame, which starved the 3D scene whenever a card was under
+         the cursor. The positions are re-measured only when the layout really
+         changes (resize, load, fonts, a card finishing its reveal slide-in). */
+      const measureLetters = () => {
+        const sx = window.scrollX, sy = window.scrollY;
+        cachedLetters = Array.from(document.querySelectorAll('.letter-span'), el => {
+          const r = el.getBoundingClientRect();   // all reads in one batch: one layout pass
+          return { el, x: r.left + r.width / 2 + sx, y: r.top + r.height / 2 + sy };
+        }).sort((a, b) => a.y - b.y);
+      };
+
+      const firstAtOrBelow = (y) => {  // index of the first letter with centre y >= y
+        let lo = 0, hi = cachedLetters.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (cachedLetters[mid].y < y) lo = mid + 1; else hi = mid; }
+        return lo;
+      };
 
       const updateLetters = (mouseX, mouseY) => {
-        if (!cachedLetters) {
-          cachedLetters = Array.from(document.querySelectorAll('.letter-span'));
+        if (!cachedLetters) measureLetters();
+
+        const px = mouseX + window.scrollX, py = mouseY + window.scrollY;
+        const next = new Set();
+        for (let i = firstAtOrBelow(py - RADIUS); i < cachedLetters.length; i++) {
+          const l = cachedLetters[i];
+          if (l.y > py + RADIUS) break;
+          const dx = px - l.x, dy = py - l.y;
+          if (dx * dx + dy * dy < RADIUS * RADIUS) next.add(l.el);
         }
 
-        const viewportHeight = window.innerHeight;
-        const viewportWidth = window.innerWidth;
-
-        activeLetters.forEach(letter => letter.classList.remove('active'));
-        activeLetters.clear();
-
-        for (let i = 0; i < cachedLetters.length; i++) {
-          const letter = cachedLetters[i];
-          const rect = letter.getBoundingClientRect();
-
-          if (rect.top < viewportHeight && rect.bottom > 0 &&
-              rect.left < viewportWidth && rect.right > 0) {
-            const dx = mouseX - (rect.left + rect.width / 2);
-            const dy = mouseY - (rect.top + rect.height / 2);
-
-            if ((dx * dx + dy * dy) < 3600) {
-              letter.classList.add('active');
-              activeLetters.add(letter);
-            }
-          }
-        }
+        activeLetters.forEach(el => { if (!next.has(el)) { el.classList.remove('active'); activeLetters.delete(el); } });
+        next.forEach(el => { if (!activeLetters.has(el)) { el.classList.add('active'); activeLetters.add(el); } });
       };
 
       const onMouseMove = (e) => {
@@ -1703,9 +1723,15 @@
         }
       };
 
+      const invalidate = () => { cachedLetters = null; };
       document.addEventListener('mousemove', onMouseMove, { passive: true });
-      document.addEventListener('scroll', () => { cachedLetters = null; }, { passive: true });
-      window.addEventListener('resize', () => { cachedLetters = null; }, { passive: true });
+      window.addEventListener('resize', invalidate, { passive: true });
+      window.addEventListener('load', invalidate);
+      if (document.fonts) document.fonts.ready.then(invalidate);
+      // cards slide up 2.5vw as they reveal: re-measure once that settles
+      document.addEventListener('transitionend', (e) => {
+        if (e.propertyName === 'transform' && e.target.classList && e.target.classList.contains('reveal')) invalidate();
+      });
     });
 
     // ===================== Loading screen =====================
@@ -1780,4 +1806,4 @@
     })();
   </script>
 </body>
-</html>
+</html>
