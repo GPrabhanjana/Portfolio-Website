@@ -92,11 +92,8 @@
     canvas {
       position: fixed;
       top: 0;
-      /* Centered rather than left-anchored: in portrait the renderer
-         draws at landscape width (see the inline script before the
-         module script), so the canvas is wider than the screen and
-         must crop equally on both sides. In landscape this is
-         visually identical to left: 0. */
+      /* Full-viewport render in both orientations. Centered so it stays put
+         if the viewport width ever differs from the canvas width. */
       left: 50%;
       transform: translateX(-50%);
       width: 100%;
@@ -324,7 +321,76 @@
     .btn:focus-visible {
       outline: none;
     }
+    /* ============================================================
+   SCROLL PROMPT
+   ============================================================ */
+    .scroll-prompt {
+      position: fixed;
+      left: 50%;
+      bottom: 4vh;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.6vw;
+      z-index: 50;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.6s ease;
+    }
 
+    .scroll-prompt.visible {
+      opacity: 1;
+    }
+
+    .scroll-prompt-text {
+      font-size: 0.75vw;
+      letter-spacing: 0.35em;
+      text-transform: uppercase;
+      color: var(--dim);
+    }
+
+    .scroll-prompt-mouse {
+      width: 1.6vw;
+      height: 2.6vw;
+      min-width: 22px;
+      min-height: 36px;
+      border: 0.104vw solid var(--line);
+      border-radius: 999px;
+      position: relative;
+    }
+
+    .scroll-prompt-wheel {
+      position: absolute;
+      top: 0.35vw;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 0.208vw;
+      height: 0.5vw;
+      min-width: 3px;
+      min-height: 7px;
+      background: var(--cyan);
+      box-shadow: 0 0 0.5vw rgba(0, 230, 246, 0.7);
+      border-radius: 999px;
+      animation: scroll-wheel 1.6s infinite;
+    }
+
+    @keyframes scroll-wheel {
+      0%   { opacity: 1; transform: translate(-50%, 0); }
+      70%  { opacity: 0; transform: translate(-50%, 0.8vw); }
+      100% { opacity: 0; transform: translate(-50%, 0.8vw); }
+    }
+
+    @media (max-width: 900px) {
+      .scroll-prompt { bottom: 3vh; gap: 0.4rem; }
+      .scroll-prompt-text { font-size: 0.65rem; }
+      .scroll-prompt-mouse { width: 22px; height: 36px; border-width: 1px; }
+      .scroll-prompt-wheel { width: 3px; height: 7px; top: 5px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .scroll-prompt-wheel { animation: none; }
+    }
     /* ============================================================
        NAVIGATION (hamburger stays put, lines morph into an X)
        ============================================================ */
@@ -834,78 +900,6 @@
     }
 
     /* ============================================================
-       ORIENTATION PROMPT (dismissible, site still works in portrait)
-       ============================================================ */
-    #orientation-prompt {
-      display: none;
-      position: fixed;
-      inset: 0;
-      background: #000;
-      color: #fff;
-      text-align: center;
-      padding: 2rem;
-      z-index: 9999;
-      justify-content: center;
-      align-items: center;
-      flex-direction: column;
-      gap: 1rem;
-    }
-
-    #orientation-prompt.show {
-      display: flex;
-    }
-
-    .rotate-glyph {
-      width: 3.5rem;
-      height: 5.5rem;
-      border: 2px solid var(--cyan);
-      border-radius: 0.6rem;
-      box-shadow: 0 0 1rem rgba(0, 230, 246, 0.4);
-      animation: rotate-hint 2.4s ease-in-out infinite;
-      margin-bottom: 0.5rem;
-    }
-
-    #orientation-prompt p {
-      font-size: 1.05rem;
-      margin: 0;
-      max-width: 28rem;
-      line-height: 1.6;
-    }
-
-    #orientation-prompt .prompt-note {
-      font-size: 0.85rem;
-      color: var(--dim);
-    }
-
-    #orientation-continue {
-      margin-top: 1.2rem;
-      padding: 0.7rem 1.6rem;
-      font-family: inherit;
-      font-size: 0.8rem;
-      letter-spacing: 0.25em;
-      text-transform: uppercase;
-      color: var(--cyan-soft);
-      background: transparent;
-      border: 1px solid rgba(0, 230, 246, 0.45);
-      cursor: pointer;
-      transition: border-color 0.3s ease, box-shadow 0.3s ease, text-shadow 0.3s ease;
-    }
-
-    #orientation-continue:hover,
-    #orientation-continue:focus-visible {
-      border-color: var(--cyan);
-      box-shadow: 0 0 0.8rem rgba(0, 230, 246, 0.35);
-      text-shadow: 0 0 0.5rem rgba(0, 230, 246, 0.8);
-      outline: none;
-    }
-
-    @keyframes rotate-hint {
-      0%, 20% { transform: rotate(0deg); }
-      55%, 80% { transform: rotate(90deg); }
-      100% { transform: rotate(90deg); }
-    }
-
-    /* ============================================================
        ANIMATIONS
        ============================================================ */
     @keyframes pulse {
@@ -927,9 +921,6 @@
       .letter-span,
       .tile-inner {
         transition: none;
-      }
-      .rotate-glyph {
-        animation: none;
       }
     }
 
@@ -1221,6 +1212,7 @@
       }
     }
   </style>
+  <script type="module" src="/main.js"></script>
 </head>
 <body>
 
@@ -1234,6 +1226,12 @@
   </div>
 
   <canvas id="bg"></canvas>
+  <div class="scroll-prompt" id="scroll-prompt" aria-hidden="true">
+    <span class="scroll-prompt-text">Scroll</span>
+    <div class="scroll-prompt-mouse">
+      <div class="scroll-prompt-wheel"></div>
+    </div>
+  </div>
 
   <div class="hamburger" id="nav-toggle" role="button" tabindex="0" aria-label="Toggle navigation" aria-expanded="false">
     <span></span>
@@ -1293,7 +1291,7 @@
 
         <div class="timeline">
           <div class="timeline-item reveal">
-            <p class="timeline-date">Feb 2026 - Present</p>
+            <p class="timeline-date">Feb 2026 - Sep 2026</p>
             <h3>AI Software Developer Intern</h3>
             <p class="timeline-org">Health Infinity, Bengaluru</p>
             <p>
@@ -1490,99 +1488,11 @@
       <!-- Empty section for Three.js canvas -->
     </section>
 
-    <div id="orientation-prompt">
-      <div class="rotate-glyph"></div>
-      <p>Please rotate your phone</p>
-      <p class="prompt-note">This site looks best in landscape.</p>
-      <button id="orientation-continue" type="button">Continue anyway</button>
-    </div>
-
   </main>
 
+
   <script>
-    /* ============================================================
-       PORTRAIT FIX (HTML-only, no changes to main.js)
-       The Three.js code uses a fixed vertical FOV, so in portrait the
-       horizontal field of view collapses and the background text gets
-       clipped. Three coordinated tricks, all before the bundle runs:
-
-       1. Spoof window.innerWidth to innerHeight * MIN_ASPECT in
-          portrait, so the scene renders at its designed landscape
-          framing (full-width name, thank-you text, etc).
-       2. Scale the oversized canvas DOWN uniformly so the whole
-          landscape frame fits the screen width, centered vertically
-          (zoomed out, not cropped — black letterbox blends with the
-          black page background).
-       3. Remap Touch clientX/clientY into render coordinates, since
-          main.js normalizes touches against the spoofed innerWidth
-          assuming the canvas fills the screen. This keeps the touch
-          ripple/sphere interactions accurate in portrait.
-       ============================================================ */
-    (function () {
-      var MIN_ASPECT = 16 / 9; // landscape shape the scene was designed for
-
-      var wDesc = Object.getOwnPropertyDescriptor(window, 'innerWidth');
-      var realW = (wDesc && wDesc.get)
-        ? wDesc.get.bind(window)
-        : function () { return document.documentElement.clientWidth; };
-
-      function isNarrow() { return realW() / window.innerHeight < MIN_ASPECT; }
-      function virtualW() { return Math.round(window.innerHeight * MIN_ASPECT); }
-      function scaleFactor() { return realW() / virtualW(); }
-
-      /* 1 — virtual landscape width for the renderer/camera */
-      Object.defineProperty(window, 'innerWidth', {
-        configurable: true,
-        get: function () { return isNarrow() ? virtualW() : realW(); }
-      });
-
-      /* 2 — shrink the canvas so the full landscape frame fits on screen */
-      function fitCanvas() {
-        var c = document.getElementById('bg');
-        if (!c) return;
-        if (isNarrow()) {
-          c.style.top = '50%';
-          c.style.left = '50%';
-          c.style.transform = 'translate(-50%, -50%) scale(' + scaleFactor() + ')';
-        } else {
-          c.style.top = '';
-          c.style.left = '';
-          c.style.transform = '';
-        }
-      }
-      window.addEventListener('resize', fitCanvas);
-      window.addEventListener('orientationchange', fitCanvas);
-      document.addEventListener('DOMContentLoaded', fitCanvas);
-      fitCanvas();
-
-      /* 3 — map real screen touch coords into render coords */
-      function toRenderX(x) {
-        if (!isNarrow()) return x;
-        return (x - realW() / 2) / scaleFactor() + virtualW() / 2;
-      }
-      function toRenderY(y) {
-        if (!isNarrow()) return y;
-        var h = window.innerHeight;
-        return (y - h / 2) / scaleFactor() + h / 2;
-      }
-      if (window.Touch && Touch.prototype) {
-        var xd = Object.getOwnPropertyDescriptor(Touch.prototype, 'clientX');
-        var yd = Object.getOwnPropertyDescriptor(Touch.prototype, 'clientY');
-        if (xd && xd.get && yd && yd.get) {
-          Object.defineProperty(Touch.prototype, 'clientX', {
-            configurable: true,
-            get: function () { return toRenderX(xd.get.call(this)); }
-          });
-          Object.defineProperty(Touch.prototype, 'clientY', {
-            configurable: true,
-            get: function () { return toRenderY(yd.get.call(this)); }
-          });
-        }
-      }
-    })();
-  </script>
-  <script type="module" crossorigin src="./assets/index-E4Op9Pz7.js"></script>
-  <script>
+    
     // Initialize scroll and history settings
     window.onload = () => window.scrollTo(0, 0);
     if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
@@ -1829,28 +1739,45 @@
       }, 800);
     });
 
-    // ===================== Orientation prompt =====================
-    // Shows an opaque overlay on mobile portrait; it disappears
-    // automatically once the device is rotated to landscape, or when
-    // the user taps "Continue anyway" (stays dismissed afterwards).
-    const orientationPrompt = document.getElementById('orientation-prompt');
-    const orientationContinue = document.getElementById('orientation-continue');
-    let orientationDismissed = false;
+    // ===================== Scroll prompt =====================
+    (function() {
+      const prompt = document.getElementById('scroll-prompt');
+      if (!prompt) return;
 
-    function checkOrientationPrompt() {
-      const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-      const isPortrait = window.matchMedia('(orientation: portrait)').matches;
-      orientationPrompt.classList.toggle('show', isMobile && isPortrait && !orientationDismissed);
-    }
+      let dismissed = false;
 
-    orientationContinue.addEventListener('click', () => {
-      orientationDismissed = true;
-      orientationPrompt.classList.remove('show');
-    });
+      function showPrompt() {
+        if (dismissed) return;
+        prompt.classList.add('visible');
+      }
 
-    window.addEventListener('resize', checkOrientationPrompt);
-    window.addEventListener('orientationchange', checkOrientationPrompt);
-    checkOrientationPrompt();
+      function dismissPrompt() {
+        if (dismissed) return;
+        dismissed = true;
+        prompt.classList.remove('visible');
+        window.removeEventListener('scroll', dismissPrompt);
+        window.removeEventListener('wheel', dismissPrompt);
+        window.removeEventListener('touchmove', dismissPrompt);
+        window.removeEventListener('keydown', onKeydown);
+      }
+
+      function onKeydown(e) {
+        if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', ' '].includes(e.key)) {
+          dismissPrompt();
+        }
+      }
+
+      window.addEventListener('scroll', dismissPrompt, { passive: true });
+      window.addEventListener('wheel', dismissPrompt, { passive: true });
+      window.addEventListener('touchmove', dismissPrompt, { passive: true });
+      window.addEventListener('keydown', onKeydown);
+
+      window.addEventListener('load', function() {
+        setTimeout(() => {
+          if (window.scrollY < 10) showPrompt();
+        }, 1400); // lines up with the loading-screen fade-out
+      });
+    })();
   </script>
 </body>
-</html>
+</html>

@@ -4,10 +4,35 @@ Welcome to my portfolio website! This is where I showcase my skills, projects, a
 
 [View the website here](https://gprabhanjana.netlify.app/)
 
+The background is a Three.js scene: a low-poly bunny that assembles from scattered pieces as you scroll and reacts to the cursor, with a glowing point-cloud brain inside it.
+
 ## Setup Instructions
 
-To get the website running locally
-   ```
-   git clone <this-repo>
-   npm install
-   npm run dev
+To get the website running locally (requires Node.js 18+):
+
+```
+git clone https://github.com/GPrabhanjana/Portfolio-Website.git
+cd Portfolio-Website
+npm install
+npm run dev
+```
+
+To build and preview the production version:
+
+```
+npm run build
+npm run serve
+```
+
+## Project Structure
+
+```
+index.html      page layout, styles and UI scripts
+main.js         Three.js scene (bunny, brain, text, post-processing)
+public/         static files copied as-is: 3D models, portrait, resume
+netlify.toml    Netlify build settings
+```
+
+## Deployment
+
+The site deploys to Netlify automatically on every push to `main`. Netlify runs `npm run build` and publishes the `dist/` folder, as configured in `netlify.toml`.
