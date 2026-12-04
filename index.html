@@ -330,69 +330,115 @@
     .scroll-prompt {
       position: fixed;
       left: 50%;
-      bottom: 4vh;
+      bottom: max(3.5vh, calc(env(safe-area-inset-bottom) + 14px));
       transform: translateX(-50%);
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 0.6vw;
+      gap: 10px;
+      padding: 10px 18px;
       z-index: 50;
+      background: none;
+      border: 0;
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.6s ease;
+      -webkit-tap-highlight-color: transparent;
     }
 
     .scroll-prompt.visible {
       opacity: 1;
+      pointer-events: auto;
+    }
+
+    .scroll-prompt:focus-visible {
+      outline: 1px solid var(--cyan);
+      outline-offset: 4px;
+      border-radius: 6px;
     }
 
     .scroll-prompt-text {
-      font-size: 0.75vw;
-      letter-spacing: 0.35em;
+      font-size: 0.7rem;
+      letter-spacing: 0.4em;
+      margin-right: -0.4em; /* letter-spacing pads the right; keep it centred */
       text-transform: uppercase;
       color: var(--dim);
+      transition: color 0.3s ease;
     }
 
-    .scroll-prompt-mouse {
-      width: 1.6vw;
-      height: 2.6vw;
-      min-width: 22px;
-      min-height: 36px;
-      border: 0.104vw solid var(--line);
-      border-radius: 999px;
+    .scroll-prompt:hover .scroll-prompt-text { color: var(--cyan-soft); }
+
+    /* Label follows the input: wheel/trackpad says "Scroll", touch says "Swipe" */
+    .scroll-prompt-text .touch-label { display: none; }
+    @media (hover: none) and (pointer: coarse) {
+      .scroll-prompt-text .mouse-label { display: none; }
+      .scroll-prompt-text .touch-label { display: inline; }
+    }
+
+    /* A thin track with a glowing comet running down it */
+    .scroll-prompt-track {
       position: relative;
+      width: 1px;
+      height: 46px;
+      background: linear-gradient(to bottom, transparent, var(--line) 25%, var(--line) 75%, transparent);
+      overflow: hidden;
     }
 
-    .scroll-prompt-wheel {
+    .scroll-prompt-comet {
       position: absolute;
-      top: 0.35vw;
       left: 50%;
-      transform: translateX(-50%);
-      width: 0.208vw;
-      height: 0.5vw;
-      min-width: 3px;
-      min-height: 7px;
-      background: var(--cyan);
-      box-shadow: 0 0 0.5vw rgba(0, 230, 246, 0.7);
+      top: 0;
+      width: 3px;
+      height: 16px;
+      margin-left: -1.5px;
       border-radius: 999px;
-      animation: scroll-wheel 1.6s infinite;
+      background: linear-gradient(to bottom, transparent, var(--cyan));
+      box-shadow: 0 0 8px rgba(0, 230, 246, 0.8);
+      animation: scroll-comet 2s cubic-bezier(0.65, 0, 0.35, 1) infinite;
     }
 
-    @keyframes scroll-wheel {
-      0%   { opacity: 1; transform: translate(-50%, 0); }
-      70%  { opacity: 0; transform: translate(-50%, 0.8vw); }
-      100% { opacity: 0; transform: translate(-50%, 0.8vw); }
+    .scroll-prompt-chevron {
+      width: 10px;
+      height: 10px;
+      margin-top: -6px;
+      border-right: 1px solid var(--cyan);
+      border-bottom: 1px solid var(--cyan);
+      transform: rotate(45deg);
+      filter: drop-shadow(0 0 4px rgba(0, 230, 246, 0.7));
+      animation: scroll-chevron 2s ease-in-out infinite;
+    }
+
+    @keyframes scroll-comet {
+      0%   { transform: translateY(-16px); opacity: 0; }
+      15%  { opacity: 1; }
+      85%  { opacity: 1; }
+      100% { transform: translateY(46px); opacity: 0; }
+    }
+
+    @keyframes scroll-chevron {
+      0%, 55%  { opacity: 0.35; transform: translateY(0) rotate(45deg); }
+      80%      { opacity: 1;    transform: translateY(4px) rotate(45deg); }
+      100%     { opacity: 0.35; transform: translateY(0) rotate(45deg); }
     }
 
     @media (max-width: 900px) {
-      .scroll-prompt { bottom: 3vh; gap: 0.4rem; }
-      .scroll-prompt-text { font-size: 0.65rem; }
-      .scroll-prompt-mouse { width: 22px; height: 36px; border-width: 1px; }
-      .scroll-prompt-wheel { width: 3px; height: 7px; top: 5px; }
+      .scroll-prompt { gap: 8px; }
+      .scroll-prompt-text { font-size: 0.62rem; }
+      .scroll-prompt-track { height: 38px; }
+      @keyframes scroll-comet {
+        0%   { transform: translateY(-16px); opacity: 0; }
+        15%  { opacity: 1; }
+        85%  { opacity: 1; }
+        100% { transform: translateY(38px); opacity: 0; }
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .scroll-prompt-wheel { animation: none; }
+      .scroll-prompt-comet { animation: none; top: 15px; }
+      .scroll-prompt-chevron { animation: none; opacity: 0.8; }
     }
     /* ============================================================
        NAVIGATION (hamburger stays put, lines morph into an X)
@@ -1229,12 +1275,11 @@
   </div>
 
   <canvas id="bg"></canvas>
-  <div class="scroll-prompt" id="scroll-prompt" aria-hidden="true">
-    <span class="scroll-prompt-text">Scroll</span>
-    <div class="scroll-prompt-mouse">
-      <div class="scroll-prompt-wheel"></div>
-    </div>
-  </div>
+  <button type="button" class="scroll-prompt" id="scroll-prompt" aria-label="Scroll down" tabindex="-1">
+    <span class="scroll-prompt-text"><span class="mouse-label">Scroll</span><span class="touch-label">Swipe</span></span>
+    <span class="scroll-prompt-track"><span class="scroll-prompt-comet"></span></span>
+    <span class="scroll-prompt-chevron"></span>
+  </button>
 
   <div class="hamburger" id="nav-toggle" role="button" tabindex="0" aria-label="Toggle navigation" aria-expanded="false">
     <span></span>
@@ -1775,12 +1820,19 @@
       function showPrompt() {
         if (dismissed) return;
         prompt.classList.add('visible');
+        prompt.tabIndex = 0;
       }
+
+      // Tapping or clicking the prompt scrolls one screen down
+      prompt.addEventListener('click', () => {
+        window.scrollBy({ top: window.innerHeight * 0.9, behavior: 'smooth' });
+      });
 
       function dismissPrompt() {
         if (dismissed) return;
         dismissed = true;
         prompt.classList.remove('visible');
+        prompt.tabIndex = -1;
         window.removeEventListener('scroll', dismissPrompt);
         window.removeEventListener('wheel', dismissPrompt);
         window.removeEventListener('touchmove', dismissPrompt);
