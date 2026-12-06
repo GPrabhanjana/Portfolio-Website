@@ -6,6 +6,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass';
 import { FontLoader } from 'three/examples/jsm/loaders/FontLoader';
 import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader';
+import { brainHover } from './sound.js';
 
 /* ============================================================
    TUNABLE CONSTANTS  — tweak these to taste
@@ -352,6 +353,7 @@ let scrollY = 0;
 
 // Single-mesh bunny + its per-triangle buffers
 let bunny = null;
+const brainCentre = new THREE.Vector3();   // scratch: the brain's centre on screen (sound)
 let bunnyData = null;     // { numTri, basePos, livePos, centroids, dirs, offsets, lowerBounds }
 let bunnySettled = false; // true once every piece is at rest for the current scroll + cursor
 let bunnyQuietMs = 0;     // how long no piece has been moving (see SETTLE_MS)
@@ -536,7 +538,8 @@ objLoader.load('./brain.obj', (object) => {
         scene.add(brainPoints);
 
         brainMeshBase.visible = brainPoints.visible = false; // scale 0 until scrolled
-        brainMesh = { base: brainMeshBase, points: brainPoints };
+        geometry.computeBoundingSphere();   // its size on screen sets how close "close by" is (sound)
+        brainMesh = { base: brainMeshBase, points: brainPoints, sphere: geometry.boundingSphere };
     });
     requestRender();
 });
@@ -784,6 +787,23 @@ function animate(now) {
         // so those frames always render (uTime advances every frame regardless,
         // so skipped frames never change the blink timing).
         if (brainShown && bu.uPointerActive.value > 0) needsRender = true;
+
+        // Sound: how close the cursor is to the brain on screen (1 = on it,
+        // 0 = more than 3 brain-radii away), faded in with the brain and
+        // with the same eased pointer presence that lights its neurons
+        let near = 0;
+        if (brainShown && bu.uPointerActive.value > 0) {
+            brainCentre.copy(brainMesh.sphere.center).applyMatrix4(brainMesh.points.matrixWorld);
+            const camDist = brainCentre.distanceTo(camera.position);
+            brainCentre.project(camera);
+            const rScreen = (brainMesh.sphere.radius * s) / (camDist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+            const dist = Math.hypot((mouse.x - brainCentre.x) * camera.aspect, mouse.y - brainCentre.y);
+            const k = Math.min(1, Math.max(0, 1 - (dist - 0.4 * rScreen) / (2.6 * rScreen)));
+            near = k * k * (3 - 2 * k) * bu.uPointerActive.value * appear;
+        }
+        brainHover(near, mouse.x);
+    } else {
+        brainHover(0, 0);
     }
 
     // ---- Bunny: scroll collapses it; the cursor shoves nearby pieces AWAY ----

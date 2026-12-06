@@ -29,9 +29,17 @@ npm run serve
 ```
 index.html      page layout, styles and UI scripts
 main.js         Three.js scene (bunny, brain, text, post-processing)
+sound.js        interaction sounds (Web Audio API), muted until toggled
 public/         static files copied as-is: 3D models, portrait, resume
 netlify.toml    Netlify build settings
 ```
+
+## Sound credits
+
+Interaction sounds (off by default) are in `public/sounds/`:
+
+- Clicks and menu sounds: [Kenney](https://kenney.nl) Interface Sounds (CC0)
+- Fast whoosh and brain hum: [Mixkit](https://mixkit.co) ("Fast small sweep transition", "Technological futuristic hum"), under the Mixkit License
 
 ## Deployment
 
