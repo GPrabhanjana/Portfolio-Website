@@ -75,7 +75,12 @@ const brainScaleLerpFactor = 0.1;
 // Scene / camera / renderer
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
-const renderer = new THREE.WebGLRenderer({
+// No WebGL: index.html shows a dismissible "visuals are limited" notice.
+// Font fails to load (below): it shows the intro as plain text instead.
+const show2DIntro = () => document.documentElement.classList.add('no-3d');
+let renderer;
+try {
+renderer = new THREE.WebGLRenderer({
     canvas: document.querySelector('#bg'),
     // No MSAA on the canvas: every frame goes through the EffectComposer,
     // whose render targets have no MSAA, and the canvas only ever receives a
@@ -84,6 +89,10 @@ const renderer = new THREE.WebGLRenderer({
     antialias: false,
     powerPreference: "high-performance"
 });
+} catch (err) {
+    document.documentElement.classList.add('no-webgl');
+    throw err;
+}
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 camera.position.setZ(30);
@@ -550,7 +559,7 @@ objLoader.load('./brain.obj', (object) => {
 let textMesh, smallTextMesh, smallTextMesh2, thankYouMesh;
 
 const fontLoader = new FontLoader();
-fontLoader.load('https://threejs.org/examples/fonts/helvetiker_bold.typeface.json', (font) => {
+fontLoader.load('./fonts/helvetiker_bold.typeface.json', (font) => {
     const heavy = { font, curveSegments: 12, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.02, bevelSegments: 3 };
     const light = { font, curveSegments: 10, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.01, bevelSegments: 3 };
 
@@ -608,7 +617,7 @@ fontLoader.load('https://threejs.org/examples/fonts/helvetiker_bold.typeface.jso
 
     applyResponsiveText();
     requestRender();
-});
+}, undefined, show2DIntro);
 
 /* ============================================================
    RESPONSIVE TEXT — scales the intro group and thank-you text so the

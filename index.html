@@ -1355,6 +1355,70 @@
         height: 22vw;
       }
     }
+    /* Plain-text intro, shown only when the 3D font fails to load:
+       main.js adds .no-3d */
+    .intro-2d { display: none; }
+    .no-3d .intro-2d {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1.1rem;
+      flex: 1;                      /* fills the full-screen section */
+      text-align: center;
+      color: #fff;
+      font-family: 'Helvetica Neue', Arial, sans-serif;
+    }
+    .intro-2d-small { font-size: clamp(1rem, 3vw, 1.6rem); opacity: 0.85; margin: 0; }
+    .intro-2d-name {
+      font-size: clamp(2.2rem, 9vw, 6rem);
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      margin: 0;
+      text-shadow: 0 0 18px rgba(255,255,255,0.45);
+    }
+    /* "Visuals are limited" notice, shown only without WebGL:
+       main.js adds .no-webgl when the 3D renderer can't start */
+    .webgl-notice { display: none; }
+    .no-webgl .webgl-notice:not(.dismissed) {
+      display: flex;
+      position: fixed;
+      top: 4.6rem;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(30rem, calc(100% - 2.2rem));
+      z-index: 102;
+      gap: 0.9rem;
+      align-items: flex-start;
+      padding: 0.9rem 0.9rem 0.9rem 1.1rem;
+      color: #e6edf0;
+      font-size: 0.9rem;
+      line-height: 1.5;
+      background: rgba(6, 9, 11, 0.92);
+      border: 1px solid rgba(0, 230, 246, 0.45);
+      box-shadow: 0 0 1rem rgba(0, 230, 246, 0.15);
+    }
+    .webgl-notice p { margin: 0; }
+    .webgl-notice strong { color: var(--cyan-soft); font-weight: 600; }
+    .webgl-notice a { color: var(--cyan-soft); white-space: nowrap; }
+    .webgl-notice-close {
+      flex: none;
+      width: 1.8rem;
+      height: 1.8rem;
+      padding: 0;
+      font-size: 1.3rem;
+      line-height: 1;
+      color: #ffffff;
+      background: transparent;
+      border: 1px solid var(--line);
+      cursor: pointer;
+    }
+    .webgl-notice-close:hover,
+    .webgl-notice-close:focus-visible {
+      color: var(--cyan);
+      border-color: rgba(0, 230, 246, 0.7);
+      outline: none;
+    }
   </style>
   <script type="module" src="/main.js"></script>
 </head>
@@ -1394,6 +1458,11 @@
     </svg>
   </button>
 
+  <div class="webgl-notice" id="webgl-notice" role="status">
+    <p><strong>Visuals are limited.</strong> WebGL is turned off or not supported in this browser, so the 3D background can't load. All information is still accessible. <a href="https://get.webgl.org/" target="_blank" rel="noopener">Check WebGL support &rarr;</a></p>
+    <button type="button" class="webgl-notice-close" id="webgl-notice-close" aria-label="Dismiss">&times;</button>
+  </div>
+
   <div class="nav" id="nav">
     <a href="#sphere-section">Home</a>
     <a href="#about-section">About</a>
@@ -1405,7 +1474,12 @@
 
   <main>
     <section id="sphere-section" class="full-screen">
-      <!-- Empty section for Three.js canvas -->
+      <!-- Empty section for Three.js canvas; the text below only shows if 3D fails -->
+      <div class="intro-2d">
+        <p class="intro-2d-small">Hello, I am</p>
+        <p class="intro-2d-name">G PRABHANJANA</p>
+        <p class="intro-2d-small">Welcome to my portfolio website!</p>
+      </div>
     </section>
 
     <!-- ================= ABOUT ================= -->
@@ -1888,6 +1962,11 @@
       document.addEventListener('transitionend', (e) => {
         if (e.propertyName === 'transform' && e.target.classList && e.target.classList.contains('reveal')) invalidate();
       });
+    });
+
+    // ===================== No-WebGL notice =====================
+    document.getElementById('webgl-notice-close').addEventListener('click', () => {
+      document.getElementById('webgl-notice').classList.add('dismissed');
     });
 
     // ===================== Loading screen =====================

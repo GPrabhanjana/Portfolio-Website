@@ -30,7 +30,7 @@ npm run serve
 index.html      page layout, styles and UI scripts
 main.js         Three.js scene (bunny, brain, text, post-processing)
 sound.js        interaction sounds (Web Audio API), muted until toggled
-public/         static files copied as-is: 3D models, portrait, resume
+public/         static files copied as-is: 3D models, 3D text font, sounds, portrait, resume
 netlify.toml    Netlify build settings
 ```
 
