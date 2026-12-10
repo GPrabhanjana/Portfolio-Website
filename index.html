@@ -803,6 +803,13 @@
       gap: 1vw;
     }
 
+    .resume-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 1vw;
+    }
+
     .resume-row p {
       margin: 0;
       color: var(--dim);
@@ -1310,6 +1317,12 @@
         font-size: 0.9rem;
       }
 
+      .resume-actions {
+        flex-direction: column;
+        align-items: stretch;    /* stacked buttons, equal width */
+        gap: 0.8rem;
+      }
+
       /* Contact */
       .contact-message {
         max-width: 100%;
@@ -1504,7 +1517,10 @@
         </div>
         <div class="resume-row reveal">
           <p>Want the full picture?</p>
-          <a href="./resume.pdf" class="btn" target="_blank" rel="noopener noreferrer">Download Resume</a>
+          <div class="resume-actions">
+            <a href="./resume.pdf" class="btn" target="_blank" rel="noopener noreferrer">Download Resume</a>
+            <a href="https://pbjnotes.netlify.app/" class="btn" target="_blank" rel="noopener noreferrer">Read My Notes</a>
+          </div>
         </div>
       </div>
     </section>
